@@ -1,0 +1,16 @@
+{
+  "name": "StarKid",
+  "short_name": "StarKid",
+  "description": "Абонементы Даниила: английский и казахский",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1CB0F6",
+  "theme_color": "#1CB0F6",
+  "orientation": "portrait",
+  "lang": "ru",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

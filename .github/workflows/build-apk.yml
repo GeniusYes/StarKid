@@ -1,0 +1,191 @@
+name: Build StarKid APK
+
+# Собирает Android-приложение StarKid (Capacitor, вход через Google на телефоне)
+# и кладёт его в выпуск GitHub для прямой ссылки:
+#   main:      https://github.com/GeniusYes/StarKid/releases/download/apk-main/StarKid.apk
+#   ветка X:   https://github.com/GeniusYes/StarKid/releases/download/apk-X/StarKid.apk  (без claude/)
+# Дизайн и функции потом обновляются сами (publish-web-update.yml), APK переустанавливать не нужно.
+
+on:
+  push:
+    branches: [ main, 'claude/**' ]
+    paths: [ 'package.json', 'capacitor.config.json', 'icon.png', 'signing/**', 'tools/**', '.github/workflows/build-apk.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Версия веб-части = последний коммит, менявший файлы приложения (та же формула в publish-web-update.yml).
+      - name: Compute web version
+        run: |
+          echo "WEB_VERSION=$(git log -1 --format=%h -- index.html manifest.json icon.png)" >> $GITHUB_ENV
+          echo "WEB_TIME=$(git log -1 --format=%ct -- index.html manifest.json icon.png)" >> $GITHUB_ENV
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Create Android project
+        run: |
+          npm install
+          npm run prepare-web
+          npx cap add android
+          npx capacitor-assets generate --android --iconBackgroundColor '#1CB0F6' --iconBackgroundColorDark '#1CB0F6' --splashBackgroundColor '#1CB0F6' --splashBackgroundColorDark '#1CB0F6'
+
+      # refresh() у плагина отдаёт старый (часовой) токен входа. Меняем на тихий повторный вход,
+      # чтобы приложение само получало свежий токен и не спрашивало аккаунт каждый час (как в StarMed).
+      - name: Fresh sign-in token without asking
+        run: |
+          F=$(find node_modules/@codetrix-studio/capacitor-google-auth/android -name GoogleAuth.java | head -n 1)
+          python3 - "$F" <<'PY'
+          import re, sys
+          p = sys.argv[1]; s = open(p).read()
+          new = '''public void refresh(final PluginCall call) {
+              googleSignInClient.silentSignIn().addOnCompleteListener(getActivity(), task -> {
+                try {
+                  GoogleSignInAccount account = task.getResult(ApiException.class);
+                  JSObject res = new JSObject();
+                  res.put("idToken", account.getIdToken());
+                  res.put("email", account.getEmail());
+                  res.put("imageUrl", account.getPhotoUrl() != null ? account.getPhotoUrl().toString() : null);
+                  call.resolve(res);
+                } catch (Exception e) {
+                  call.reject("Silent sign-in failed", e);
+                }
+              });
+            }
+
+            @PluginMethod()
+            public void signOut'''
+          s, n = re.subn(r'public void refresh\(final PluginCall call\) \{.*?@PluginMethod\(\)\s*public void signOut', new, s, flags=re.S)
+          assert n == 1, n
+          open(p, 'w').write(s)
+          PY
+          grep -n "silentSignIn" "$F"
+          npx cap sync android
+
+      - name: Register GoogleAuth, client id, colours
+        run: |
+          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
+          python3 - "$MAIN_ACT" <<'PY'
+          import sys
+          p = sys.argv[1]; code = open(p).read()
+          if "GoogleAuth.class" not in code:
+              code = code.replace("import com.getcapacitor.BridgeActivity;",
+                  "import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;\nimport com.codetrixstudio.capacitor.GoogleAuth.GoogleAuth;")
+              code = code.replace("public class MainActivity extends BridgeActivity {}",
+                  "public class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(GoogleAuth.class);\n        super.onCreate(savedInstanceState);\n    }\n}")
+              open(p, 'w').write(code)
+          assert "GoogleAuth.class" in code
+          PY
+          cat "$MAIN_ACT"
+          python3 - <<'PY'
+          import re
+          p = 'android/app/src/main/res/values/strings.xml'; x = open(p).read()
+          if 'server_client_id' not in x:
+              x = x.replace('</resources>', '    <string name="server_client_id">40855097002-9cjvld1k8m0pr392tv7t2of63f6n4ehi.apps.googleusercontent.com</string>\n</resources>')
+              open(p, 'w').write(x)
+          # Голубая шторка сверху (как шапка приложения, белые значки), светлая панель снизу. Тёмная тема телефона не влияет.
+          p = 'android/app/src/main/res/values/styles.xml'; s = open(p).read()
+          items = ('<item name="android:statusBarColor">#1CB0F6</item>'
+                   '<item name="android:windowLightStatusBar">false</item>'
+                   '<item name="android:navigationBarColor">#F3F5F8</item>'
+                   '<item name="android:windowLightNavigationBar">true</item>'
+                   '<item name="android:forceDarkAllowed">false</item>')
+          s, n = re.subn(r'(<style name="AppTheme[^"]*"[^>]*>)', r'\1' + items, s)
+          assert n >= 2, n
+          open(p, 'w').write(s)
+          PY
+          cat android/app/src/main/res/values/styles.xml
+
+      # Старые Android (10 и ниже) просят разрешение на запись в папку «Документы» (выгрузка в Excel).
+      - name: Allow saving Excel to Documents on old Android
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q WRITE_EXTERNAL_STORAGE "$M" || sed -i 's#</manifest>#    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n</manifest>#' "$M"
+          grep -n "uses-permission" "$M"
+
+      # Один и тот же ключ подписи при каждой сборке: по нему Google узнаёт приложение при входе.
+      # Ключ лежит в репозитории зашифрованным (signing/starkid.jks.enc), без пароля он бесполезен.
+      # Пароль — секрет репозитория STARKID_KEY_PASS. Копия ключа и пароля — в файлах проекта Claude (starkid/signing).
+      - name: Signing key
+        env:
+          STARKID_KEY_PASS: ${{ secrets.STARKID_KEY_PASS }}
+        run: |
+          if [ -z "$STARKID_KEY_PASS" ]; then
+            echo "::error::Нет секрета STARKID_KEY_PASS (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+          printf '%s' "$STARKID_KEY_PASS" > "$RUNNER_TEMP/p"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in signing/starkid.jks.enc -out "$RUNNER_TEMP/starkid.jks" -pass file:"$RUNNER_TEMP/p"
+          rm "$RUNNER_TEMP/p"
+          echo "STARKID_KEY_PASS=$STARKID_KEY_PASS" >> $GITHUB_ENV
+          echo "STARKID_KEYSTORE=$RUNNER_TEMP/starkid.jks" >> $GITHUB_ENV
+          cat >> android/app/build.gradle <<'G'
+
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file(System.getenv('STARKID_KEYSTORE'))
+                      storePassword System.getenv('STARKID_KEY_PASS')
+                      keyAlias 'starkid'
+                      keyPassword System.getenv('STARKID_KEY_PASS')
+                  }
+              }
+          }
+          G
+
+      # Номер версии APK растёт с каждой сборкой: после установки нового APK
+      # автообновление сбрасывает старую скачанную веб-часть и запускает встроенную.
+      - name: Set APK version from build number
+        run: |
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/; s/versionName \"[^\"]*\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -nE "versionCode|versionName" android/app/build.gradle
+
+      - name: Build APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Check signing key
+        run: |
+          APKSIGNER=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -n 1)apksigner
+          $APKSIGNER verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | tee certs.txt
+          if grep -qi "SHA-1 digest: a5494781360b0f7376272cd0ae1ff89fe522649e" certs.txt; then
+            echo "OK: подписано ключом StarKid (SHA-1 A5:49:47:81:36:0B:0F:73:76:27:2C:D0:AE:1F:F8:9F:E5:22:64:9E)"
+          else
+            echo "::error::APK подписан не тем ключом, вход через Google не сработает (ошибка 10)"
+            exit 1
+          fi
+
+      # Прямая ссылка на APK: выпуск apk-<ветка без claude/>, файл StarKid.apk (и копия с номером версии).
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BR="${GITHUB_REF_NAME#claude/}"; BR="${BR//\//-}"
+          TAG="apk-$BR"; VER=1.0.${{ github.run_number }}
+          cp android/app/build/outputs/apk/debug/app-debug.apk StarKid.apk
+          cp StarKid.apk "StarKid_$VER.apk"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "StarKid ($BR)" --notes "Прямая ссылка: https://github.com/${{ github.repository }}/releases/download/$TAG/StarKid.apk" $([ "$BR" != main ] && echo --prerelease) --target "$GITHUB_SHA"
+          for a in $(gh release view "$TAG" --json assets -q '.assets[].name'); do gh release delete-asset "$TAG" "$a" -y; done
+          gh release upload "$TAG" StarKid.apk "StarKid_$VER.apk" --clobber
+          echo "::notice::https://github.com/${{ github.repository }}/releases/download/$TAG/StarKid.apk (версия $VER)"
