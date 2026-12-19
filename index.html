@@ -217,6 +217,8 @@
     .tk{height:54px;border:0;border-radius:12px;background:var(--soft);color:var(--ink);font-size:24px}
     .tk:active{background:#E2E5EA}.tk.fn{background:var(--soft);font-size:18px}.tk.ok{background:var(--accent);color:var(--bg-main);font-weight:800;font-size:17px}
     @media (prefers-reduced-motion:reduce){.tp-sheet,.tp-veil{transition:none}}
+    .by-badge { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:999px; flex-shrink:0;
+      font: 700 11px/1 'Golos Text', system-ui, sans-serif; color:#fff; cursor:pointer; }
   </style>
 </head>
 <body class="pb-12" data-track="en">
@@ -581,6 +583,22 @@
     </div>
   </div>
 
+  <div id="activityModal" class="fixed inset-0 z-[81] hidden bg-[rgba(15,23,42,0.38)] backdrop-blur-sm flex items-center justify-center p-4" onclick="if (event.target === this) closeActivityModal()">
+    <div class="wn-card w-full max-w-sm max-h-[88vh] flex flex-col bg-[var(--card)] border border-[var(--line)] rounded-3xl overflow-hidden">
+      <div class="relative px-5 pt-7 pb-5 text-center bg-gradient-to-b from-[var(--ac)]/[0.14] to-transparent">
+        <div class="wn-badge w-16 h-16 rounded-2xl bg-[var(--ac)] text-[var(--on)] flex items-center justify-center mx-auto">
+          <svg viewBox="0 0 24 24" class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+        </div>
+        <h3 id="actTitle" class="text-xl font-black text-[var(--ink)] mt-4"></h3>
+        <p class="text-xs font-bold text-[var(--mute)] mt-1">пока вас не было</p>
+      </div>
+      <div id="actList" class="px-5 pb-2 space-y-3 overflow-y-auto"></div>
+      <div class="p-5 pt-4">
+        <button onclick="closeActivityModal()" class="w-full py-3.5 rounded-xl bg-[var(--ac)] text-[var(--on)] font-extrabold text-sm">Понятно</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Календарь и клавиатура времени (по центру поверх всего) -->
   <div class="tp-veil" id="pkVeil" onclick="pkHide()"></div>
   <div class="tp-sheet" id="pkCal">
@@ -763,8 +781,68 @@
       return out;
     }
 
+    // ===== Кто добавил занятие =====
+    function authorName() { return cloudMeta.name || ''; }
+    const BY_COLORS = { 'Марина': '#F0559B', 'Евгений': '#7A5CFA' };
+    function byBadge(w) {
+      if (!w || !w.by) return '';
+      const n = String(w.by);
+      const col = BY_COLORS[n] || '#8A94A6';
+      return `<span onclick="event.stopPropagation(); showToast('Добавил' + (/а$/.test(this.dataset.n) ? 'а' : '') + ': ' + this.dataset.n)" data-n="${escapeHtml(n)}" title="${escapeHtml(n)}"
+        class="by-badge" style="background:${col}">${escapeHtml(n.charAt(0).toUpperCase())}</span>`;
+    }
+    function allWorkouts(st) {
+      const out = [];
+      TRACKS.forEach(t => {
+        const s = st.tracks[t.id]; if (!s) return;
+        (s.current.workouts || []).forEach(w => out.push({ track: t.id, w }));
+        (s.history || []).forEach(c => (c.workouts || []).forEach(w => out.push({ track: t.id, w })));
+      });
+      return out;
+    }
+    const ACTIVITY_KEY = 'starkid_activity_pending';
+    function collectForeignAdds(oldStore, newStore) {
+      const me = authorName();
+      const had = new Set(allWorkouts(oldStore).map(x => x.w.id));
+      const fresh = allWorkouts(newStore).filter(x => x.w.by && x.w.by !== me && !had.has(x.w.id));
+      if (!fresh.length) return;
+      let pend = [];
+      try { pend = JSON.parse(localStorage.getItem(ACTIVITY_KEY) || '[]'); } catch (e) {}
+      const ids = new Set(pend.map(x => x.id));
+      fresh.forEach(x => { if (!ids.has(x.w.id)) pend.push({ id: x.w.id, track: x.track, date: x.w.date, by: x.w.by }); });
+      localStorage.setItem(ACTIVITY_KEY, JSON.stringify(pend));
+    }
+    function maybeShowActivity() {
+      let pend = [];
+      try { pend = JSON.parse(localStorage.getItem(ACTIVITY_KEY) || '[]'); } catch (e) {}
+      if (!pend.length) return;
+      const byPerson = {};
+      pend.forEach(x => { (byPerson[x.by] = byPerson[x.by] || {}); (byPerson[x.by][x.track] = byPerson[x.by][x.track] || []).push(x.date); });
+      const people = Object.keys(byPerson);
+      const verb = n => /а$/.test(n) ? 'добавила' : 'добавил';
+      document.getElementById('actTitle').textContent = people.length === 1 ? `${people[0]} ${verb(people[0])} занятия` : 'Новые занятия';
+      let i = 0;
+      document.getElementById('actList').innerHTML = people.map(n => TRACKS.filter(t => byPerson[n][t.id]).map(t => {
+        const dates = byPerson[n][t.id].sort((a, b) => new Date(a) - new Date(b));
+        return `
+        <div class="wn-item flex gap-3 p-3.5 rounded-2xl bg-[var(--soft2)] border border-[var(--line)]" style="animation-delay:${180 + (i++) * 90}ms">
+          <div class="w-10 h-10 shrink-0 rounded-xl overflow-hidden flex items-center justify-center">${flagSVG(t.id)}</div>
+          <div class="min-w-0">
+            <div class="text-sm font-extrabold text-[var(--ink)]">${escapeHtml(t.name)}${people.length > 1 ? ` · ${escapeHtml(n)}` : ''}</div>
+            <div class="text-xs text-[var(--mute)] leading-relaxed mt-0.5">${dates.map(d => `${formatShortDate(d)} ${formatTime(d)}`).join('<br>')}</div>
+          </div>
+        </div>`;
+      }).join('')).join('');
+      document.getElementById('activityModal').classList.remove('hidden');
+    }
+    function closeActivityModal() {
+      document.getElementById('activityModal').classList.add('hidden');
+      localStorage.removeItem(ACTIVITY_KEY);
+    }
+
     function applyRemote(remote) {
       const active = store.active;
+      const oldStore = JSON.parse(JSON.stringify(store));
       const ui = {}; TRACKS.forEach(t => { ui[t.id] = store.tracks[t.id].ui; });
       store = normalizeStore(JSON.parse(JSON.stringify(remote.payload)));
       store.active = active;
@@ -776,7 +854,9 @@
       cloudMeta.pendingPush = false;
       cloudMeta.lastSyncedAt = Date.now();
       saveCloudMeta();
+      if (!remote.first) collectForeignAdds(oldStore, store);
       render();
+      maybeShowActivity();
     }
 
     function handleAuthError() {
@@ -799,7 +879,8 @@
           first
         });
         if (r.data) {
-          applyRemote({ payload: r.data, updatedAt: r.updatedAt });
+          if (r.name) cloudMeta.name = r.name;
+          applyRemote({ payload: r.data, updatedAt: r.updatedAt, first });
           if (notify) showToast('Загружены свежие данные');
         } else {
           if (r.saved) cloudMeta.pendingPush = false;
@@ -1573,6 +1654,7 @@
           </div>
           <div class="flex items-center gap-3 shrink-0">
             <span class="text-sm font-semibold text-[var(--ink2)] tabular-nums">${formatTime(w.date)}</span>
+            ${byBadge(w)}
             <button onclick="openEditWorkoutModal('current', '${w.id}')" class="text-xs font-semibold text-[var(--mute)] hover:text-[var(--ac2)]">Изм.</button>
           </div>
         `;
@@ -1643,6 +1725,9 @@
                         <div class="text-xs font-bold text-[var(--ink2)]">${formatShortDate(w.date)}</div>
                         ${preview ? `<div class="text-[11px] text-[var(--ac2)] truncate">${escapeHtml(preview)}</div>` : ''}
                       </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0 cursor-pointer">
+                      ${byBadge(w)}
                     </div>
                     <div onclick="openEditWorkoutModal('${cycle.id}', '${w.id}')" class="flex items-center gap-2 shrink-0 cursor-pointer">
                       <span class="text-xs font-semibold text-[var(--ink2)] tabular-nums">${formatTime(w.date)}</span>
@@ -1733,7 +1818,8 @@
         state.current.workouts.push({
           id: 'w_' + Date.now(),
           date: chosen.toISOString(),
-          comment
+          comment,
+          by: authorName()
         });
         state.current.workouts.sort((a, b) => new Date(a.date) - new Date(b.date));
         saveState();
@@ -1927,7 +2013,8 @@
       const newW = {
         id: 'w_' + Date.now(),
         date: new Date().toISOString(),
-        comment: ''
+        comment: '',
+        by: authorName()
       };
       cycle.workouts.push(newW);
       expandedHistoryIds.add(cycle.id);
@@ -2150,6 +2237,14 @@
     // При каждом заметном изменении добавляем запись В НАЧАЛО списка с id на 1 больше.
     // После обновления приложение один раз покажет окно с записями, которых человек ещё не видел.
     const RELEASE_NOTES = [
+      {
+        id: 2,
+        date: '19 декабря',
+        items: [
+          { icon: '👤', title: 'Кто отметил', text: 'Рядом с каждым занятием маленькая буква: М — Марина, Е — Евгений. Нажмите на неё, чтобы увидеть имя.' },
+          { icon: '🔔', title: 'Пока вас не было', text: 'При открытии приложение покажет, какие занятия добавил другой человек.' }
+        ]
+      },
       {
         id: 1,
         date: '19 декабря',
@@ -2414,6 +2509,7 @@
     render();
     window.addEventListener('load', () => {
       setTimeout(maybeShowWhatsNew, 350);
+      setTimeout(maybeShowActivity, 450);
       checkForAppUpdate();
       if (API_URL && !isNativeCapacitor()) gsiInit();
       if (API_URL && !cloudMeta.connected) showGate();
