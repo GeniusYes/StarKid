@@ -1181,6 +1181,34 @@
     // ==================== БАРАБАНЫ (дата, время, числа) ====================
     // Барабан: прокрутка пальцем со щелчком на каждом значении, колёсико мыши = ровно один шаг,
     // мышью можно тянуть. Нажатие на значение в центре вызывает onTap.
+    // ===== Сухой щелчок барабана =====
+    // Короткий (≈7 мс) отфильтрованный шум с быстрым затуханием — звук «трещотки».
+    const Tick = (() => {
+      let ctx = null, buf = null, lastAt = 0;
+      function init() {
+        if (ctx) { if (ctx.state === 'suspended') ctx.resume().catch(() => {}); return; }
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        try { ctx = new AC(); } catch (e) { return; }
+        const sr = ctx.sampleRate, n = Math.floor(sr * 0.007);
+        buf = ctx.createBuffer(1, n, sr);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * 0.0012));
+      }
+      ['pointerdown', 'touchstart', 'keydown'].forEach(ev => window.addEventListener(ev, init, { capture: true, passive: true }));
+      return function play() {
+        if (!ctx || !buf || ctx.state !== 'running') return;
+        const now = performance.now();
+        if (now - lastAt < 18) return;
+        lastAt = now;
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 1.4;
+        const g = ctx.createGain(); g.gain.value = 0.55;
+        src.connect(bp); bp.connect(g); g.connect(ctx.destination);
+        src.start();
+      };
+    })();
+
     function Wheel(el, labels, loop, onChange, onTap) {
       const w = { el, labels, loop, idx: 0, copies: loop ? 21 : 1, timer: 0, cur: -1, items: [] };
       w.H = () => Number(el.dataset.ih) || 40;
@@ -1192,8 +1220,9 @@
         w.cur = -1;
       };
       w.base = () => (w.loop ? Math.floor(w.copies / 2) * w.labels.length : 0);
-      w.mark = (p) => {
+      w.mark = (p, quiet) => {
         if (p === w.cur) return;
+        if (!quiet && w.cur !== -1 && !w.quietUntil) Tick();
         if (w.items[w.cur]) w.items[w.cur].classList.remove('on');
         if (w.items[p]) w.items[p].classList.add('on');
         w.cur = p;
@@ -1201,15 +1230,18 @@
       w.set = (i, smooth) => {
         w.idx = i;
         const p = w.base() + i;
+        // Программная установка (открытие окна) — без щелчков.
+        clearTimeout(w.qt); w.quietUntil = 1;
         el.scrollTo({ top: p * w.H(), behavior: smooth ? 'smooth' : 'auto' });
-        w.mark(p);
+        w.mark(p, true);
+        w.qt = setTimeout(() => { w.quietUntil = 0; }, smooth ? 450 : 60);
       };
       el.addEventListener('scroll', () => {
         w.mark(Math.round(el.scrollTop / w.H()));
         clearTimeout(w.timer);
         w.timer = setTimeout(() => {
           const p = Math.round(el.scrollTop / w.H()), n = w.labels.length, i = ((p % n) + n) % n;
-          if (w.loop && Math.abs(p - (w.base() + i)) >= n) { el.scrollTop = (w.base() + i) * w.H(); w.mark(w.base() + i); }
+          if (w.loop && Math.abs(p - (w.base() + i)) >= n) { el.scrollTop = (w.base() + i) * w.H(); w.mark(w.base() + i, true); }
           if (i !== w.idx) { w.idx = i; onChange(i); }
         }, 130);
       }, { passive: true });
