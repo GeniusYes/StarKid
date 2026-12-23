@@ -1181,8 +1181,8 @@
     // ==================== БАРАБАНЫ (дата, время, числа) ====================
     // Барабан: прокрутка пальцем со щелчком на каждом значении, колёсико мыши = ровно один шаг,
     // мышью можно тянуть. Нажатие на значение в центре вызывает onTap.
-    // ===== Сухой щелчок барабана =====
-    // Короткий (≈7 мс) отфильтрованный шум с быстрым затуханием — звук «трещотки».
+    // ===== Деревянный щелчок барабана (выбор Евгения, тихо) =====
+    // Короткий (≈12 мс) отфильтрованный шум с быстрым затуханием — звук «трещотки».
     const Tick = (() => {
       let ctx = null, buf = null, lastAt = 0;
       function init() {
@@ -1190,10 +1190,10 @@
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         try { ctx = new AC(); } catch (e) { return; }
-        const sr = ctx.sampleRate, n = Math.floor(sr * 0.007);
+        const sr = ctx.sampleRate, n = Math.floor(sr * 0.012);
         buf = ctx.createBuffer(1, n, sr);
         const d = buf.getChannelData(0);
-        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * 0.0012));
+        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * 0.0022));
       }
       ['pointerdown', 'touchstart', 'keydown'].forEach(ev => window.addEventListener(ev, init, { capture: true, passive: true }));
       return function play() {
@@ -1202,8 +1202,8 @@
         if (now - lastAt < 18) return;
         lastAt = now;
         const src = ctx.createBufferSource(); src.buffer = buf;
-        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 1.4;
-        const g = ctx.createGain(); g.gain.value = 0.55;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1700; bp.Q.value = 1.8;
+        const g = ctx.createGain(); g.gain.value = 0.26;
         src.connect(bp); bp.connect(g); g.connect(ctx.destination);
         src.start();
       };
@@ -1220,9 +1220,8 @@
         w.cur = -1;
       };
       w.base = () => (w.loop ? Math.floor(w.copies / 2) * w.labels.length : 0);
-      w.mark = (p, quiet) => {
+      w.mark = (p) => {
         if (p === w.cur) return;
-        if (!quiet && w.cur !== -1 && !w.quietUntil) Tick();
         if (w.items[w.cur]) w.items[w.cur].classList.remove('on');
         if (w.items[p]) w.items[p].classList.add('on');
         w.cur = p;
@@ -1231,17 +1230,20 @@
         w.idx = i;
         const p = w.base() + i;
         // Программная установка (открытие окна) — без щелчков.
-        clearTimeout(w.qt); w.quietUntil = 1;
+        clearTimeout(w.qt); w.quiet = true;
         el.scrollTo({ top: p * w.H(), behavior: smooth ? 'smooth' : 'auto' });
-        w.mark(p, true);
-        w.qt = setTimeout(() => { w.quietUntil = 0; }, smooth ? 450 : 60);
+        w.mark(p);
+        w.qt = setTimeout(() => { w.quiet = false; }, smooth ? 450 : 60);
       };
       el.addEventListener('scroll', () => {
-        w.mark(Math.round(el.scrollTop / w.H()));
+        const at = Math.round(el.scrollTop / w.H());
+        // Щёлкаем по реальному положению барабана, а не по подсветке.
+        if (at !== w.pos) { if (w.pos !== undefined && !w.quiet) Tick(); w.pos = at; }
+        w.mark(at);
         clearTimeout(w.timer);
         w.timer = setTimeout(() => {
           const p = Math.round(el.scrollTop / w.H()), n = w.labels.length, i = ((p % n) + n) % n;
-          if (w.loop && Math.abs(p - (w.base() + i)) >= n) { el.scrollTop = (w.base() + i) * w.H(); w.mark(w.base() + i, true); }
+          if (w.loop && Math.abs(p - (w.base() + i)) >= n) { el.scrollTop = (w.base() + i) * w.H(); w.pos = w.base() + i; w.mark(w.pos); }
           if (i !== w.idx) { w.idx = i; onChange(i); }
         }, 130);
       }, { passive: true });
@@ -2269,6 +2271,13 @@
     // При каждом заметном изменении добавляем запись В НАЧАЛО списка с id на 1 больше.
     // После обновления приложение один раз покажет окно с записями, которых человек ещё не видел.
     const RELEASE_NOTES = [
+      {
+        id: 3,
+        date: '23 декабря',
+        items: [
+          { icon: '🥁', title: 'Щелчок барабанов', text: 'Когда крутите дату, время или число занятий, слышен тихий деревянный щелчок.' }
+        ]
+      },
       {
         id: 2,
         date: '19 декабря',
